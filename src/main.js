@@ -13,7 +13,7 @@ let products = [];
 let warehouses = [];
 let stocks = [];
 let movements = [];
-let activeTab = 'stoklar'; // 'stoklar' | 'islem' | 'gecmis'
+let activeTab = 'stoklar'; // 'stoklar' | 'islem' | 'gecmis' | 'urun_ekle'
 let searchQuery = '';
 let isSubmitting = false; // KÖTÜ DURUM: Çift gönderim (double-submit) engeli
 
@@ -29,7 +29,7 @@ async function init() {
 async function loadAllData() {
   const [profRes, prodRes, whRes, stkRes, movRes] = await Promise.all([
     supabase.from('profiles').select('*').eq('id', currentUser.id).single(),
-    supabase.from('products').select('*').order('name'),
+    supabase.from('products').select('*').order('sku'),
     supabase.from('warehouses').select('*').order('name'),
     supabase.from('stocks').select('*, products(*), warehouses(*)'),
     supabase.from('stock_movements')
@@ -52,6 +52,9 @@ function render() {
   }
 
   const isManager = userProfile?.role === 'depo_sorumlusu';
+  if (!isManager && activeTab === 'urun_ekle') {
+    activeTab = 'stoklar';
+  }
 
   app.innerHTML = `
     <!-- Üst Bar -->
@@ -68,11 +71,12 @@ function render() {
       <button id="logoutBtn" class="text-xs bg-blue-800 hover:bg-blue-900 px-3 py-1.5 rounded">Çıkış</button>
     </header>
 
-    <!-- Sekmeler -->
-    <nav class="grid grid-cols-3 border-b bg-slate-50 text-sm font-medium">
+    <!-- Sekmeler (Sorumlu için 4 sekme, Personel için 3 sekme) -->
+    <nav class="grid ${isManager ? 'grid-cols-4' : 'grid-cols-3'} border-b bg-slate-50 text-xs sm:text-sm font-medium">
       <button data-tab="stoklar" class="tab-btn py-3 ${activeTab === 'stoklar' ? 'border-b-2 border-blue-700 text-blue-700 bg-white' : 'text-slate-500'}">Stoklar</button>
       <button data-tab="islem" class="tab-btn py-3 ${activeTab === 'islem' ? 'border-b-2 border-blue-700 text-blue-700 bg-white' : 'text-slate-500'}">İşlem Yap</button>
       <button data-tab="gecmis" class="tab-btn py-3 ${activeTab === 'gecmis' ? 'border-b-2 border-blue-700 text-blue-700 bg-white' : 'text-slate-500'}">Geçmiş</button>
+      ${isManager ? `<button data-tab="urun_ekle" class="tab-btn py-3 ${activeTab === 'urun_ekle' ? 'border-b-2 border-blue-700 text-blue-700 bg-white' : 'text-slate-500'}">Ürün Ekle</button>` : ''}
     </nav>
 
     <!-- İçerik -->
@@ -83,6 +87,7 @@ function render() {
     await supabase.auth.signOut();
     currentUser = null;
     userProfile = null;
+    activeTab = 'stoklar';
     render();
   };
 
@@ -97,6 +102,7 @@ function render() {
   if (activeTab === 'stoklar') renderStocks(main);
   if (activeTab === 'islem') renderOperationForm(main, isManager);
   if (activeTab === 'gecmis') renderHistory(main);
+  if (activeTab === 'urun_ekle' && isManager) renderAddProduct(main);
 }
 
 function renderLogin() {
@@ -174,7 +180,9 @@ function renderStocks(container) {
   input.oninput = (e) => {
     searchQuery = e.target.value;
     renderStocks(container);
-    document.getElementById('searchInput').focus();
+    const updatedInput = document.getElementById('searchInput');
+    updatedInput.focus();
+    updatedInput.setSelectionRange(searchQuery.length, searchQuery.length);
   };
 }
 
@@ -305,6 +313,115 @@ function renderHistory(container) {
       `).join('')}
     </div>
   `;
+}
+
+function renderAddProduct(container) {
+  container.innerHTML = `
+    <div class="mb-6">
+      <h2 class="font-semibold text-base mb-1">Yeni Ürün Kartı Tanımla</h2>
+      <p class="text-xs text-slate-500 mb-4">Yalnızca Depo Sorumlusu yeni ürün ekleyebilir.</p>
+
+      <div id="prodMsg" class="hidden mb-4 p-3 text-sm rounded border"></div>
+
+      <form id="addProdForm" class="space-y-3">
+        <div>
+          <label class="block text-sm font-medium mb-1">Ürün Kodu (SKU)</label>
+          <input type="text" id="prodSku" required placeholder="Örn: URN-1005" class="w-full border rounded p-2.5 text-sm uppercase" />
+        </div>
+
+        <div>
+          <label class="block text-sm font-medium mb-1">Ürün Adı</label>
+          <input type="text" id="prodName" required placeholder="Örn: Alüminyum Profil 2m" class="w-full border rounded p-2.5 text-sm" />
+        </div>
+
+        <div class="grid grid-cols-2 gap-3">
+          <div>
+            <label class="block text-sm font-medium mb-1">Ölçü Birimi</label>
+            <select id="prodUnit" class="w-full border rounded p-2.5 text-sm bg-white">
+              <option value="adet">adet</option>
+              <option value="koli">koli</option>
+              <option value="kg">kg</option>
+              <option value="litre">litre</option>
+              <option value="metre">metre</option>
+            </select>
+          </div>
+
+          <div>
+            <label class="block text-sm font-medium mb-1">Kritik Stok Eşiği</label>
+            <input type="number" id="prodMin" min="0" value="10" required class="w-full border rounded p-2.5 text-sm" />
+          </div>
+        </div>
+
+        <button type="submit" id="prodSubmitBtn" class="w-full bg-blue-700 text-white py-2.5 rounded font-medium hover:bg-blue-800 disabled:opacity-50">
+          Ürünü Kaydet
+        </button>
+      </form>
+    </div>
+
+    <div class="border-t pt-4">
+      <h3 class="font-semibold text-sm text-slate-700 mb-3">Kayıtlı Ürün Kartları (${products.length})</h3>
+      <div class="space-y-2">
+        ${products.map(p => `
+          <div class="border rounded-lg p-2.5 bg-slate-50 flex justify-between items-center text-sm">
+            <div>
+              <span class="text-xs font-mono text-slate-500">${p.sku}</span>
+              <p class="font-medium">${p.name}</p>
+            </div>
+            <div class="text-right text-xs text-slate-500">
+              <span class="block font-semibold text-slate-700">${p.unit}</span>
+              <span>Eşik: ${p.min_stock_level}</span>
+            </div>
+          </div>
+        `).join('')}
+      </div>
+    </div>
+  `;
+
+  document.getElementById('addProdForm').onsubmit = async (e) => {
+    e.preventDefault();
+    if (isSubmitting) return;
+    isSubmitting = true;
+
+    const btn = document.getElementById('prodSubmitBtn');
+    const msgBox = document.getElementById('prodMsg');
+    btn.disabled = true;
+    btn.textContent = 'Kaydediliyor...';
+    msgBox.classList.add('hidden');
+
+    const sku = document.getElementById('prodSku').value.trim().toUpperCase();
+    const name = document.getElementById('prodName').value.trim();
+    const unit = document.getElementById('prodUnit').value;
+    const min_stock_level = Number(document.getElementById('prodMin').value);
+
+    const { error } = await supabase
+      .from('products')
+      .insert([{ sku, name, unit, min_stock_level }]);
+
+    isSubmitting = false;
+    btn.disabled = false;
+    btn.textContent = 'Ürünü Kaydet';
+
+    if (error) {
+      msgBox.className = 'mb-4 p-3 text-sm rounded border bg-red-50 text-red-700 border-red-200';
+      if (error.code === '23505') {
+        msgBox.textContent = 'Hata: Bu ürün kodu (SKU) sistemde zaten kayıtlı!';
+      } else if (error.code === '42501') {
+        msgBox.textContent = 'Hata: Yeni ürün eklemek için Depo Sorumlusu yetkisi gereklidir.';
+      } else {
+        msgBox.textContent = 'Hata: ' + error.message;
+      }
+      msgBox.classList.remove('hidden');
+      return;
+    }
+
+    await loadAllData();
+    renderAddProduct(container);
+
+    const newMsgBox = document.getElementById('prodMsg');
+    newMsgBox.className = 'mb-4 p-3 text-sm rounded border bg-green-50 text-green-700 border-green-200';
+    newMsgBox.textContent = `✅ "${sku} - ${name}" eklendi. "İşlem Yap" sekmesinden ilk stok girişini yapabilirsiniz.`;
+    newMsgBox.classList.remove('hidden');
+  };
 }
 
 init();
